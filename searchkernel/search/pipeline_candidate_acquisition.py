@@ -401,7 +401,8 @@ class CandidateAcquisition:
             vector_available=pipeline._vector_store is not None,
             graph_available=pipeline._graph_store is not None,
             graph_enabled=pipeline._config.graph_enabled
-            and not execution.semantic_only,
+            and not execution.semantic_only
+            and not execution.keyword_only,
             adaptive_graph_ready=pipeline._adaptive_graph_ready(
                 execution.base_candidates
             ),
