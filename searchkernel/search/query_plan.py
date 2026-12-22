@@ -199,7 +199,7 @@ class QueryRouter:
             if self.config.rerank_budget > 0:
                 skip_reasons.append("rerank:unavailable")
         else:
-            rerank_budget = min(self.config.rerank_budget, max(limit, 1))
+            rerank_budget = self.config.rerank_budget
 
         return QueryPlan(
             query_type=query_type,
