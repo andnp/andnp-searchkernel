@@ -2969,6 +2969,100 @@ async def test_reranker_promotes_candidate_ranked_below_the_limit() -> None:
     assert [result.record_id for result in outcome.results] == ["b"]
 
 
+@pytest.mark.parametrize("limit", [1, 2, 3])
+async def test_reranked_window_never_returns_more_than_limit(limit: int) -> None:
+    """Widening the reranked window must not widen the number of returned results.
+
+    The caller's limit is the contract; the rerank budget only changes which
+    candidates compete for those slots.
+    """
+
+    class ReverseOrder:
+        model_name = "reverse-order"
+
+        def rerank(self, query: str, documents: list[str], *, query_vector=None) -> list[float]:
+            return [float(index) for index in range(len(documents))]
+
+    record_ids = ("a", "b", "c", "d")
+    records = {record_id: _record(record_id) for record_id in record_ids}
+    pipeline = RecordSearchPipeline(
+        keyword_store=FakeKeywordStore(
+            [(record_id, 1.0 - index * 0.1) for index, record_id in enumerate(record_ids)]
+        ),
+        hydrator=_hydrator(records),
+        reranker=ReverseOrder(),
+        config=RecordSearchConfig(rerank_budget=4),
+    )
+
+    outcome = await pipeline.async_search("query", limit=limit)
+
+    assert len(outcome.results) == limit
+
+
+async def test_hydration_stays_at_limit_without_a_rerank_budget() -> None:
+    """A zero rerank budget loads only the requested limit, even with a reranker configured.
+
+    Extra hydration is only justified when a reranker will consume the window.
+    """
+    hydrated_ids: list[str] = []
+    records = {record_id: _record(record_id) for record_id in ("a", "b", "c")}
+
+    def hydrate(identity: RecordIdentity) -> Record | None:
+        hydrated_ids.append(identity.source_id)
+        return records.get(identity.source_id)
+
+    class RecordingReranker:
+        model_name = "recording-reranker"
+
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def rerank(self, query: str, documents: list[str], *, query_vector=None) -> list[float]:
+            self.calls.append(documents)
+            return [0.0 for _ in documents]
+
+    reranker = RecordingReranker()
+    pipeline = RecordSearchPipeline(
+        keyword_store=FakeKeywordStore([("a", 1.0), ("b", 0.9), ("c", 0.8)]),
+        hydrator=hydrate,
+        reranker=reranker,
+        config=RecordSearchConfig(rerank_budget=0),
+    )
+
+    outcome = await pipeline.async_search("query", limit=1)
+
+    assert hydrated_ids == ["a"]
+    assert reranker.calls == []
+    assert [result.record_id for result in outcome.results] == ["a"]
+
+
+async def test_rerank_failure_returns_first_limit_results_in_order() -> None:
+    """A failed rerank returns the first limit results in their unreranked order.
+
+    The widened window must not leak into the fallback: the caller still gets
+    the top of the original ordering, truncated to the requested limit.
+    """
+
+    class FailingReranker:
+        model_name = "failing-reranker"
+
+        def rerank(self, query: str, documents: list[str], *, query_vector=None) -> list[float]:
+            raise RuntimeError("reranker unavailable")
+
+    records = {record_id: _record(record_id) for record_id in ("a", "b", "c")}
+    pipeline = RecordSearchPipeline(
+        keyword_store=FakeKeywordStore([("c", 0.5), ("b", 1.0), ("a", 1.0)]),
+        hydrator=_hydrator(records),
+        reranker=FailingReranker(),
+        config=RecordSearchConfig(rerank_budget=3, failure_mode="lenient"),
+    )
+
+    outcome = await pipeline.async_search("query", limit=2)
+
+    assert [result.record_id for result in outcome.results] == ["a", "b"]
+    assert "rerank:fallback:RuntimeError" in outcome.diagnostics
+
+
 async def test_batch_graph_and_hydration_use_canonical_keys_once() -> None:
     seed = RecordIdentity("workspace-a", "note", "seed")
     target = RecordIdentity("workspace-b", "commit", "target")
