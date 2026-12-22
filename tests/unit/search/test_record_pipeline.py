@@ -2999,6 +2999,37 @@ async def test_reranked_window_never_returns_more_than_limit(limit: int) -> None
     assert len(outcome.results) == limit
 
 
+async def test_post_process_sees_only_the_requested_results() -> None:
+    """Candidates loaded only for the reranker must not reach the post-process hook.
+
+    The hook works on the results a caller can receive, whatever the budget is.
+    """
+    seen: list[list[str]] = []
+
+    def record_input(results: Sequence[RecordSearchResult]) -> Sequence[RecordSearchResult]:
+        seen.append([result.record_id for result in results])
+        return results
+
+    class PreferLast:
+        model_name = "prefer-last"
+
+        def rerank(self, query: str, documents: list[str], *, query_vector=None) -> list[float]:
+            return [float(index) for index in range(len(documents))]
+
+    records = {record_id: _record(record_id) for record_id in ("a", "b", "c")}
+    pipeline = RecordSearchPipeline(
+        keyword_store=FakeKeywordStore([("a", 1.0), ("b", 0.9), ("c", 0.8)]),
+        hydrator=_hydrator(records),
+        reranker=PreferLast(),
+        config=RecordSearchConfig(rerank_budget=3),
+        policy=RecordSearchPolicy(post_process=record_input),
+    )
+
+    await pipeline.async_search("query", limit=1)
+
+    assert seen == [["c"]]
+
+
 async def test_hydration_stays_at_limit_without_a_rerank_budget() -> None:
     """A zero rerank budget loads only the requested limit, even with a reranker configured.
 
