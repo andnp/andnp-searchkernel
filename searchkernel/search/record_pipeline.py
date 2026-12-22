@@ -597,12 +597,14 @@ class RecordSearchPipeline:
     async def _hydrate_results(self, execution: _SearchExecution) -> int:
         """Hydrate acquired candidates into results, in two passes.
 
-        Returns ``result_limit`` (which may exceed the requested ``limit``
-        under adaptive mode) so the later refinement region can keep using
-        it, while the requested ``limit`` still governs the final
-        truncation elsewhere. The second pass re-scans candidates past
-        ``hydration_offset`` for chunk candidates specifically, so a chunk
-        beyond the first batch can still contribute; it appends to the
+        Hydrates at least ``max(result_limit, rerank_budget)`` results so the
+        reranker sees its full window; a zero budget (no reranker) hydrates
+        only ``result_limit``. Returns ``result_limit`` (which may exceed the
+        requested ``limit`` under adaptive mode) so the later refinement
+        region can keep using it, while the requested ``limit`` still governs
+        the final truncation elsewhere. The second pass re-scans candidates
+        past ``hydration_offset`` for chunk candidates specifically, so a
+        chunk beyond the first batch can still contribute; it appends to the
         same ``execution.hydrated`` list, and the offset arithmetic is what
         prevents double-hydrating.
         """
@@ -616,12 +618,13 @@ class RecordSearchPipeline:
             minimum_score=self._config.minimum_score,
             maximum_score_gap=self._config.maximum_score_gap,
         )
+        hydration_target = max(result_limit, execution.routed_plan.rerank_budget)
 
         hydrated: list[RecordSearchResult] = []
         hydration_offset = 0
-        while hydration_offset < len(candidates) and len(hydrated) < result_limit:
+        while hydration_offset < len(candidates) and len(hydrated) < hydration_target:
             hydration_batch = candidates[
-                hydration_offset : hydration_offset + result_limit
+                hydration_offset : hydration_offset + hydration_target
             ]
             hydration_offset += len(hydration_batch)
             batch_hydration = await self._hydration_coordinator.hydrate_candidates(
@@ -708,6 +711,7 @@ class RecordSearchPipeline:
             limit=result_limit,
             priority_keys=exact_identifier_keys,
         )
+        hydrated = hydrated[:result_limit]
         if self._policy.post_process is not None:
             hydrated = list(self._policy.post_process(hydrated))
         hydrated = hydrated[: execution.limit]
