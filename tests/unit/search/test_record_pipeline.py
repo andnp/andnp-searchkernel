@@ -2943,6 +2943,32 @@ async def test_rerank_failure_falls_back_deterministically_in_lenient_mode() -> 
     assert outcome.diagnostic_evidence.failures == outcome.failures
 
 
+async def test_reranker_promotes_candidate_ranked_below_the_limit() -> None:
+    """A reranker that is given its full budget can promote a candidate ranked below the limit.
+
+    Without the wider window the reranker only sees the requested limit, so it
+    can reorder results but never lift a lower-ranked record into them.
+    """
+
+    class PreferB:
+        model_name = "prefer-b"
+
+        def rerank(self, query: str, documents: list[str], *, query_vector=None) -> list[float]:
+            return [1.0 if document.startswith("b\n") else 0.0 for document in documents]
+
+    records = {record_id: _record(record_id) for record_id in ("a", "b")}
+    pipeline = RecordSearchPipeline(
+        keyword_store=FakeKeywordStore([("a", 1.0), ("b", 0.9)]),
+        hydrator=_hydrator(records),
+        reranker=PreferB(),
+        config=RecordSearchConfig(rerank_budget=2),
+    )
+
+    outcome = await pipeline.async_search("query", limit=1)
+
+    assert [result.record_id for result in outcome.results] == ["b"]
+
+
 async def test_batch_graph_and_hydration_use_canonical_keys_once() -> None:
     seed = RecordIdentity("workspace-a", "note", "seed")
     target = RecordIdentity("workspace-b", "commit", "target")
